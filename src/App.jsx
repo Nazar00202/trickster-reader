@@ -4,6 +4,9 @@ import Reader from './components/Reader'
 import Stats from './components/Stats'
 import { useSettings } from './lib/settings'
 import { Toaster } from './components/ui'
+import { initLaunchQueue } from './lib/incoming'
+
+initLaunchQueue()
 
 // Простий роутинг через hash, щоб кнопка "назад" на телефоні працювала
 function parseHash() {

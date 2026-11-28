@@ -528,3 +528,11 @@ b.bio { font-weight: 700; }
 .tb-info { flex: 1; min-width: 0; }
 .top-book b { font-size: 14px; white-space: nowrap; }
 .seg.full { margin-top: 0; }
+
+/* --- MOBI / AZW3 --- */
+.mobi blockquote { margin: .6em 0 .6em 1.2em; }
+.mobi blockquote blockquote { margin: 0 0 0 .6em; }
+.mobi blockquote blockquote blockquote { margin: 0; }
+.mobi .pagebreak { break-after: page; height: 1.5em; }
+.mobi .img { display: block; text-align: center; margin: .6em 0; }
+.mobi table { max-width: 100%; }

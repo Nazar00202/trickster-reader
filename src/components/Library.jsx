@@ -2,7 +2,8 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { getBooks, getShelves, putShelf, deleteShelf, uid, exportBackup, importBackup, getAllHighlights } from '../lib/db'
 import { dayKey, formatDuration, useStatsSummary } from '../lib/stats'
 import { pluralBooks, pluralDays } from './Stats'
-import { importFile } from '../lib/importBook'
+import { importFile, expandFiles, ACCEPT } from '../lib/importBook'
+import { takeSharedFiles, onIncomingFiles, isTouchDevice } from '../lib/incoming'
 import { usePersisted } from '../lib/settings'
 import { Cover, Icon, IconButton, Sheet, toast } from './ui'
 import BookSheet from './BookSheet'
@@ -84,25 +85,39 @@ export default function Library({ onOpen, onStats }) {
     return c
   }, [books])
 
-  async function handleFiles(fileList) {
-    const files = Array.from(fileList || [])
-    if (!files.length) return
+  async function handleFiles(fileList, { openSingle = false } = {}) {
+    if (!fileList || !Array.from(fileList).length) return
     const target = SPECIAL[shelf] ? undefined : shelf
-    let ok = 0
+    setBusy('Читаю файли…')
+    const { files, skipped } = await expandFiles(fileList)
+    const added = []
+    const failed = []
     for (let i = 0; i < files.length; i++) {
-      setBusy(`Додаю ${i + 1}/${files.length}: ${files[i].name}`)
+      setBusy(`Додаю ${i + 1}/${files.length}: ${files[i].file.name}`)
       try {
-        await importFile(files[i], { shelfId: target })
-        ok++
+        added.push(await importFile(files[i].file, { shelfId: target, format: files[i].format }))
       } catch (e) {
         console.error(e)
-        toast(`Не вдалось: ${files[i].name}`)
+        failed.push({ name: files[i].file.name, msg: e?.message })
       }
     }
     setBusy(null)
     await reload()
-    if (ok) toast(ok === 1 ? 'Книгу додано' : `Додано книг: ${ok}`)
+    if (failed.length === 1 && /DRM|HUFF/.test(failed[0].msg || '')) toast(`${failed[0].name}: ${failed[0].msg}`)
+    else if (failed.length) toast(`Не вдалось відкрити: ${failed.map((f) => f.name).join(', ')}`)
+    else if (skipped.length && !added.length) toast(`Формат не підтримується: ${skipped.join(', ')}`)
+    else if (added.length) toast(added.length === 1 ? 'Книгу додано' : `Додано книг: ${added.length}${skipped.length ? ` (пропущено файлів: ${skipped.length})` : ''}`)
+    if (openSingle && added.length === 1) onOpen(added[0].id)
   }
+
+  // книги з "Поділитись" (Android) і "Відкрити за допомогою" (ПК)
+  useEffect(() => {
+    takeSharedFiles().then((files) => {
+      if (location.hash === '#/shared') history.replaceState(null, '', location.pathname)
+      if (files.length) handleFiles(files, { openSingle: true })
+    })
+    return onIncomingFiles((files) => handleFiles(files, { openSingle: true }))
+  }, []) // eslint-disable-line react-hooks/exhaustive-deps
 
   async function saveShelf() {
     const name = shelfEdit.name.trim()
@@ -251,7 +266,7 @@ export default function Library({ onOpen, onStats }) {
             <>
               <Icon name="book" size={48} />
               <h2>Бібліотека порожня</h2>
-              <p>Додай книги у форматі FB2, EPUB або PDF.<br />На ПК можна просто перетягнути файли у вікно.</p>
+              <p>Додай книги: FB2, EPUB, MOBI, AZW3, PDF або ZIP-архів з книгами.<br />На ПК можна просто перетягнути файли у вікно.</p>
               <button className="btn primary" onClick={() => fileRef.current.click()}>
                 <Icon name="plus" size={18} /> Додати книги
               </button>
@@ -285,7 +300,7 @@ export default function Library({ onOpen, onStats }) {
         <Icon name="plus" size={28} />
       </button>
 
-      <input ref={fileRef} type="file" hidden multiple accept=".fb2,.epub,.pdf,.zip,application/pdf,application/epub+zip"
+      <input ref={fileRef} type="file" hidden multiple accept={isTouchDevice() ? undefined : ACCEPT}
         onChange={(e) => { handleFiles(e.target.files); e.target.value = '' }} />
       <input ref={backupRef} type="file" hidden accept=".json,application/json"
         onChange={(e) => { doImportBackup(e.target.files[0]); e.target.value = '' }} />

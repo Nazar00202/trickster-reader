@@ -103,7 +103,7 @@ export function Cover({ book }) {
     <div className="cover-fallback" style={{ '--h': h }}>
       <div className="cf-author">{book.author}</div>
       <div className="cf-title">{book.title}</div>
-      <div className="cf-format">{book.format?.toUpperCase()}</div>
+      <div className="cf-format">{(book.formatLabel || book.format)?.toUpperCase()}</div>
     </div>
   )
 }

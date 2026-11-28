@@ -294,7 +294,7 @@ export default function Reader({ bookId, jumpTo, onClose, settings, setSettings 
         <div className="reader-msg">
           <p>Файлу цієї книги нема на цьому пристрої.<br />Закладки й прогрес збережені — просто вибери файл.</p>
           <button className="btn primary" onClick={() => fileRef.current.click()}>Вибрати файл</button>
-          <input ref={fileRef} type="file" hidden accept=".fb2,.epub,.pdf,.zip" onChange={(e) => attachFile(e.target.files[0])} />
+          <input ref={fileRef} type="file" hidden accept={/Android|iPhone|iPad/i.test(navigator.userAgent) ? undefined : ".fb2,.epub,.pdf,.mobi,.azw,.azw3,.prc,.zip"} onChange={(e) => attachFile(e.target.files[0])} />
         </div>
       ) : blob && (
         isText

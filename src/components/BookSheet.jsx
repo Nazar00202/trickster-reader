@@ -82,7 +82,7 @@ export default function BookSheet({ book, shelves, onClose, onChanged, onOpen, o
               <div className="bh-title">{book.title}</div>
               <div className="muted">{book.author}</div>
               <div className="muted small">
-                {book.format.toUpperCase()} · {(book.size / 1024 / 1024).toFixed(1)} МБ · {Math.round((book.progress || 0) * 100)}%
+                {(book.formatLabel || book.format).toUpperCase()} · {(book.size / 1024 / 1024).toFixed(1)} МБ · {Math.round((book.progress || 0) * 100)}%
               </div>
               {book.shelfIds?.length > 0 && (
                 <div className="tags">

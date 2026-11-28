@@ -72,6 +72,9 @@ export default function TextView({ blob, book, highlights, settings, apiRef, onP
         if (book.format === 'epub') {
           const { renderEpub } = await import('../lib/epub')
           res = await renderEpub(blob)
+        } else if (book.format === 'mobi') {
+          const { renderMobi } = await import('../lib/mobi')
+          res = await renderMobi(blob)
         } else {
           res = renderFb2(await loadFb2Xml(blob))
         }
@@ -84,7 +87,7 @@ export default function TextView({ blob, book, highlights, settings, apiRef, onP
         onReady?.({ chars: res.root.textContent.length })
       } catch (e) {
         console.error(e)
-        onError(`Не вдалось відкрити ${book.format.toUpperCase()}`)
+        onError(e?.message && /DRM|HUFF|MOBI/.test(e.message) ? e.message : `Не вдалось відкрити ${(book.formatLabel || book.format).toUpperCase()}`)
       }
     })()
     return () => { cancelled = true; cleanup(); clearTimeout(anchorTimer.current) }
@@ -302,8 +305,15 @@ export default function TextView({ blob, book, highlights, settings, apiRef, onP
     if (note) {
       e.preventDefault()
       let target = contentRef.current.querySelector(`#${CSS.escape(note.dataset.note)}`)
-      if (target && target.innerText.trim().length < 4) target = target.closest('p, li, aside, div, section') || target
-      if (target) onNote(target.innerText.trim())
+      if (target && target.innerText.trim().length < 4) target = target.closest('p, li, aside') || target
+      let text = target?.innerText.trim() || ''
+      // порожній якір (MOBI: <a id="filepos…">) — беремо текст, що йде після нього
+      for (let el = target; el && text.length < 4; ) {
+        el = el.nextElementSibling || el.parentElement?.nextElementSibling
+        if (!el || el.classList.contains('pagebreak')) break
+        text = `${text} ${el.innerText.trim()}`.trim()
+      }
+      if (text) onNote(text.length > 1500 ? `${text.slice(0, 1500)}…` : text)
       return
     }
     const jump = e.target.closest('a[data-jump]')
