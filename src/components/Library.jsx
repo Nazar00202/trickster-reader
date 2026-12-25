@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { getBooks, getShelves, putShelf, deleteShelf, uid, exportBackup, importBackup, getAllHighlights } from '../lib/db'
+import { getBooks, getShelves, putShelf, deleteShelf, uid, exportBackup, exportFull, restoreFrom, keepStorage, getAllHighlights } from '../lib/db'
 import { dayKey, formatDuration, useStatsSummary } from '../lib/stats'
 import { pluralBooks, pluralDays } from './Stats'
 import { importFile, expandFiles, ACCEPT } from '../lib/importBook'
@@ -20,6 +20,14 @@ const SPECIAL = {
   all: 'Всі книги',
   reading: 'Читаю',
   finished: 'Прочитані'
+}
+
+function download(blob, name) {
+  const a = document.createElement('a')
+  a.href = URL.createObjectURL(blob)
+  a.download = name
+  a.click()
+  setTimeout(() => URL.revokeObjectURL(a.href), 30_000)
 }
 
 export default function Library({ onOpen, onStats }) {
@@ -89,7 +97,15 @@ export default function Library({ onOpen, onStats }) {
     if (!fileList || !Array.from(fileList).length) return
     const target = SPECIAL[shelf] ? undefined : shelf
     setBusy('Читаю файли…')
-    const { files, skipped } = await expandFiles(fileList)
+    let files, skipped
+    try {
+      ({ files, skipped } = await expandFiles(fileList))
+    } catch (e) {
+      console.error(e)
+      setBusy(null)
+      toast('Не вдалось прочитати файли')
+      return
+    }
     const added = []
     const failed = []
     for (let i = 0; i < files.length; i++) {
@@ -98,12 +114,14 @@ export default function Library({ onOpen, onStats }) {
         added.push(await importFile(files[i].file, { shelfId: target, format: files[i].format }))
       } catch (e) {
         console.error(e)
-        failed.push({ name: files[i].file.name, msg: e?.message })
+        failed.push({ name: files[i].file.name, msg: e?.message, full: e?.name === 'QuotaExceededError' })
       }
     }
     setBusy(null)
     await reload()
-    if (failed.length === 1 && /DRM|HUFF/.test(failed[0].msg || '')) toast(`${failed[0].name}: ${failed[0].msg}`)
+    if (added.length) keepStorage()
+    if (failed.some((f) => f.full)) toast('На пристрої закінчилось місце: книга не збереглась')
+    else if (failed.length === 1 && /DRM|HUFF/.test(failed[0].msg || '')) toast(`${failed[0].name}: ${failed[0].msg}`)
     else if (failed.length) toast(`Не вдалось відкрити: ${failed.map((f) => f.name).join(', ')}`)
     else if (skipped.length && !added.length) toast(`Формат не підтримується: ${skipped.join(', ')}`)
     else if (added.length) toast(added.length === 1 ? 'Книгу додано' : `Додано книг: ${added.length}${skipped.length ? ` (пропущено файлів: ${skipped.length})` : ''}`)
@@ -140,23 +158,32 @@ export default function Library({ onOpen, onStats }) {
   async function doExport() {
     setMenuOpen(false)
     const data = await exportBackup()
-    const blob = new Blob([JSON.stringify(data)], { type: 'application/json' })
-    const a = document.createElement('a')
-    a.href = URL.createObjectURL(blob)
-    a.download = `trickster-backup-${new Date().toISOString().slice(0, 10)}.json`
-    a.click()
-    setTimeout(() => URL.revokeObjectURL(a.href), 1000)
+    download(new Blob([JSON.stringify(data)], { type: 'application/json' }), `trickster-backup-${dayKey()}.json`)
+  }
+
+  async function doExportFull() {
+    setMenuOpen(false)
+    setBusy('Збираю копію з усіма книгами…')
+    try {
+      download(await exportFull(), `trickster-full-${dayKey()}.zip`)
+    } catch (e) {
+      console.error(e)
+      toast('Не вистачило пам\'яті на копію з книгами. Збережи бекап без них')
+    }
+    setBusy(null)
   }
 
   async function doImportBackup(file) {
     if (!file) return
+    setBusy('Відновлюю…')
     try {
-      await importBackup(JSON.parse(await file.text()))
-      toast('Бекап відновлено')
+      const n = await restoreFrom(file)
+      toast(n ? `Відновлено, книг із файлами: ${n}` : 'Бекап відновлено')
       reload()
     } catch (e) {
-      toast(e.message || 'Не вдалось прочитати бекап')
+      toast(e instanceof SyntaxError ? 'Файл бекапу пошкоджений' : e.message || 'Не вдалось прочитати бекап')
     }
+    setBusy(null)
   }
 
   const currentShelf = shelves.find((s) => s.id === shelf)
@@ -302,7 +329,7 @@ export default function Library({ onOpen, onStats }) {
 
       <input ref={fileRef} type="file" hidden multiple accept={isTouchDevice() ? undefined : ACCEPT}
         onChange={(e) => { handleFiles(e.target.files); e.target.value = '' }} />
-      <input ref={backupRef} type="file" hidden accept=".json,application/json"
+      <input ref={backupRef} type="file" hidden accept=".json,.zip,application/json,application/zip"
         onChange={(e) => { doImportBackup(e.target.files[0]); e.target.value = '' }} />
 
       {sortOpen && (
@@ -320,9 +347,10 @@ export default function Library({ onOpen, onStats }) {
           <button className="row" onClick={() => { setMenuOpen(false); fileRef.current.click() }}><Icon name="plus" /> Додати книги</button>
           <button className="row" onClick={() => { setMenuOpen(false); setShelfEdit({ name: '' }) }}><Icon name="shelf" /> Нова поличка</button>
           <button className="row" onClick={() => { setMenuOpen(false); onStats() }}><Icon name="chart" /> Статистика і ціль на рік</button>
-          <button className="row" onClick={doExport}><Icon name="download" /> Зберегти бекап (закладки, полички, прогрес)</button>
+          <button className="row" onClick={doExport}><Icon name="download" /> Бекап без книг (закладки, полички, прогрес)</button>
+          <button className="row" onClick={doExportFull}><Icon name="download" /> Повна копія з книгами (ZIP)</button>
           <button className="row" onClick={() => { setMenuOpen(false); backupRef.current.click() }}><Icon name="upload" /> Відновити з бекапу</button>
-          <p className="muted small">Все зберігається локально в цьому браузері. Бекап допоможе перенести закладки на інший пристрій, поки нема синхронізації.</p>
+          <p className="muted small">Все зберігається локально в цьому браузері. Щоб перейти на інший пристрій: збережи повну копію тут і відкрий її там через «Відновити з бекапу».</p>
         </Sheet>
       )}
 
