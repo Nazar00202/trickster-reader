@@ -154,6 +154,21 @@ async function blobToDataUrl(blob) {
   })
 }
 
+// Те, що лежить у localStorage, а не в базі: річна ціль, вигляд читалки, вибрана поличка
+const LOCAL_KEYS = ['tr-goal', 'trickster-settings', 'tr-shelf', 'tr-sort']
+function readLocal() {
+  const out = {}
+  for (const k of LOCAL_KEYS) {
+    try { const v = localStorage.getItem(k); if (v != null) out[k] = v } catch { /* приватний режим */ }
+  }
+  return out
+}
+
+/** Просить браузер не чистити бібліотеку, коли на пристрої закінчується місце */
+export async function keepStorage() {
+  try { return (await navigator.storage?.persisted?.()) || (await navigator.storage?.persist?.()) || false } catch { return false }
+}
+
 export async function exportBackup() {
   const books = await getBooks()
   const out = []
@@ -170,22 +185,33 @@ export async function exportBackup() {
     shelves: await getShelves(),
     highlights: await getAllHighlights(),
     journal: await getAllJournal(),
-    stats: await getStats()
+    stats: await getStats(),
+    local: readLocal()
   }
 }
 
 export async function importBackup(data) {
   if (data?.app !== 'trickster-reader') throw new Error('Це не бекап Trickster Reader')
   const db = await dbPromise
-  for (const s of data.shelves || []) await db.put('shelves', s)
-  for (const h of data.highlights || []) await db.put('highlights', h)
-  for (const j of data.journal || []) await db.put('journal', j)
+  // новіша версія запису перемагає: старий бекап не затирає те, що ти змінив пізніше
+  const newer = async (store, rec) => {
+    const cur = await db.get(store, rec.id)
+    return !cur || (rec.updatedAt || 0) >= (cur.updatedAt || 0)
+  }
+  for (const store of ['shelves', 'highlights', 'journal']) {
+    for (const r of data[store] || []) if (await newer(store, r)) await db.put(store, r)
+  }
+  for (const k of LOCAL_KEYS) {
+    const v = data.local?.[k]
+    try { if (typeof v === 'string' && localStorage.getItem(k) == null) localStorage.setItem(k, v) } catch { /* */ }
+  }
   for (const st of data.stats || []) {
     const cur = await db.get('stats', st.date)
     // беремо більше значення, щоб не задвоювати при повторному імпорті
     if (!cur || st.seconds > cur.seconds) await db.put('stats', st)
   }
   for (const b of data.books || []) {
+    if (!(await newer('books', b))) continue
     const existing = await db.get('books', b.id)
     const book = { ...existing, ...b }
     if (typeof b.coverBlob === 'string') {
@@ -195,4 +221,39 @@ export async function importBackup(data) {
     // і при відкритті попросить завантажити файл
     await db.put('books', book)
   }
+}
+
+// ---------- повна копія разом із книгами (один ZIP) ----------
+export async function exportFull() {
+  const { zip, strToU8 } = await import('fflate')
+  const db = await dbPromise
+  const entries = { 'backup.json': [strToU8(JSON.stringify(await exportBackup())), { level: 6 }] }
+  // книги здебільшого вже стиснуті, тому кладемо як є: швидше й без зайвої пам'яті
+  for (const id of await db.getAllKeys('files')) {
+    const f = await db.get('files', id)
+    entries[`books/${id}`] = [new Uint8Array(await f.arrayBuffer()), { level: 0 }]
+  }
+  const bytes = await new Promise((ok, no) => zip(entries, (e, d) => (e ? no(e) : ok(d))))
+  return new Blob([bytes], { type: 'application/zip' })
+}
+
+/** Приймає і повну копію (ZIP), і старий бекап (JSON). Повертає, скільки книг відновлено разом із файлами. */
+export async function restoreFrom(file) {
+  const head = new Uint8Array(await file.slice(0, 2).arrayBuffer())
+  if (head[0] !== 0x50 || head[1] !== 0x4b) { await importBackup(JSON.parse(await file.text())); return 0 }
+  const { unzipSync, strFromU8 } = await import('fflate')
+  const z = unzipSync(new Uint8Array(await file.arrayBuffer()))
+  if (!z['backup.json']) throw new Error('Це не копія Trickster Reader')
+  const data = JSON.parse(strFromU8(z['backup.json']))
+  if (data?.app !== 'trickster-reader') throw new Error('Це не копія Trickster Reader')
+  const names = new Map((data.books || []).map((b) => [b.id, b.fileName || 'book']))
+  let n = 0
+  for (const [path, bytes] of Object.entries(z)) {
+    const id = path.startsWith('books/') ? path.slice(6) : ''
+    if (!names.has(id)) continue
+    await putFile(id, new File([bytes], names.get(id)))
+    n++
+  }
+  await importBackup(data)
+  return n
 }
