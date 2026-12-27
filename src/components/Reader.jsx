@@ -1,10 +1,11 @@
-import { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react'
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
-  addStats, deleteHighlight, deleteJournal, getBook, getFile, getHighlights, getJournal, getStats,
+  addStats, deleteHighlight, deleteJournal, getBook, getFile, getHighlights, getJournal, getStats, getTranslation,
   putFile, putHighlight, putJournal, uid, updateBook
 } from '../lib/db'
 import { COLORS } from '../lib/highlight'
 import { CHARS_PER_PAGE, dayKey, formatDuration, secPerPage } from '../lib/stats'
+import { shownBook } from '../lib/translateBook'
 import { notesToMarkdown } from '../lib/exportNotes'
 import { Icon, IconButton, Sheet, toast } from './ui'
 import { downloadBlob, safeName } from './readerUtils'
@@ -20,6 +21,7 @@ const IDLE_MS = 2 * 60 * 1000 // без дій 2 хв — вважаємо, що
 export default function Reader({ bookId, jumpTo, onClose, settings, setSettings }) {
   const [book, setBook] = useState(null)
   const [blob, setBlob] = useState(null)
+  const [translation, setTranslation] = useState(null)
   const [missing, setMissing] = useState(false)
   const [error, setError] = useState(null)
   const [highlights, setHighlights] = useState([])
@@ -36,6 +38,7 @@ export default function Reader({ bookId, jumpTo, onClose, settings, setSettings 
   const [progress, setProgress] = useState({ p: 0, label: '', left: null, chapter: null })
   const apiRef = useRef(null)
   const bookRef = useRef(null)
+  const versionRef = useRef('') // '' — оригінал, 'uk' / 'en' — переклад
   const sppRef = useRef(60)
   const saveTimer = useRef(null)
   const dirty = useRef(false)
@@ -48,8 +51,12 @@ export default function Reader({ bookId, jumpTo, onClose, settings, setSettings 
     ;(async () => {
       const b = await getBook(bookId)
       if (!b) { setError('Книгу не знайдено'); return }
+      // мова, вибрана на сторінці книги; якщо перекладу на пристрої нема — оригінал
+      const tr = b.version ? await getTranslation(bookId, b.version) : null
+      versionRef.current = tr ? b.version : ''
+      setTranslation(tr || null)
       bookRef.current = b
-      setBook(b)
+      setBook(tr ? shownBook(b) : b)
       setProgress((x) => ({ ...x, p: b.progress || 0 }))
       const [hl, jr, stats] = await Promise.all([getHighlights(bookId), getJournal(bookId), getStats()])
       setHighlights(hl)
@@ -135,7 +142,7 @@ export default function Reader({ bookId, jumpTo, onClose, settings, setSettings 
   const onReady = useCallback(({ chars, pages }) => {
     const b = bookRef.current
     const n = pages || Math.max(1, Math.round(chars / CHARS_PER_PAGE))
-    if (b && b.pages !== n) {
+    if (b && b.pages !== n && !versionRef.current) {
       b.pages = n
       updateBook(b.id, { pages: n })
     }
@@ -144,11 +151,17 @@ export default function Reader({ bookId, jumpTo, onClose, settings, setSettings 
       setTimeout(() => {
         getHighlights(bookId).then((list) => {
           const h = list.find((x) => x.id === jumpTo)
-          if (h) apiRef.current?.goToHighlight(h)
+          if (h) goToHighlight(h)
         })
       }, 400)
     }
   }, [bookId, jumpTo])
+
+  // цитата з іншої мови — переходимо приблизно, за відсотком книги
+  function goToHighlight(h) {
+    if ((h.version || '') === versionRef.current) apiRef.current?.goToHighlight(h)
+    else apiRef.current?.goToPercent(h.percent || 0)
+  }
 
   // ---------- виділення тексту ----------
   useEffect(() => {
@@ -173,6 +186,7 @@ export default function Reader({ bookId, jumpTo, onClose, settings, setSettings 
     const h = {
       id: uid(),
       bookId,
+      version: versionRef.current,
       color,
       start: pending.start,
       end: pending.end,
@@ -223,7 +237,7 @@ export default function Reader({ bookId, jumpTo, onClose, settings, setSettings 
   // ---------- щоденник ----------
   async function addJournal(text) {
     const pos = apiRef.current?.getPosition?.() || {}
-    const entry = { id: uid(), bookId, text, percent: pos.percent ?? progress.p, char: pos.char ?? null, page: pos.page ?? null, createdAt: Date.now() }
+    const entry = { id: uid(), bookId, version: versionRef.current, text, percent: pos.percent ?? progress.p, char: pos.char ?? null, page: pos.page ?? null, createdAt: Date.now() }
     await putJournal(entry)
     setJournal((j) => [entry, ...j])
   }
@@ -250,6 +264,8 @@ export default function Reader({ bookId, jumpTo, onClose, settings, setSettings 
     } catch { toast('Не вдалось скопіювати') }
   }
 
+  // маркер малюємо лише в тій мові, де його поставили
+  const shownHighlights = useMemo(() => highlights.filter((h) => (h.version || '') === versionRef.current), [highlights, book])
   const sortedNotes = [...highlights].sort((a, b) => (a.page ?? 0) - (b.page ?? 0) || a.start - b.start)
 
   if (error) {
@@ -262,9 +278,10 @@ export default function Reader({ bookId, jumpTo, onClose, settings, setSettings 
   }
   if (!book) return <div className="reader-msg">…</div>
 
-  const isText = book.format !== 'pdf'
+  const version = versionRef.current
+  const isText = book.format !== 'pdf' || !!version
   const viewProps = {
-    blob, book, highlights, settings, apiRef, onProgress, onReady,
+    blob, book, version, translation, highlights: shownHighlights, settings, apiRef, onProgress, onReady,
     onToc: setToc,
     onTap: () => setBars((v) => !v),
     onMarkClick,
@@ -369,7 +386,7 @@ export default function Reader({ bookId, jumpTo, onClose, settings, setSettings 
                   )}
                   {sortedNotes.length ? sortedNotes.map((h) => (
                     <div key={h.id} className={`note-item bar-${h.color}`}>
-                      <button className="note-main" onClick={() => { apiRef.current?.goToHighlight(h); setDrawer(null) }}>
+                      <button className="note-main" onClick={() => { goToHighlight(h); setDrawer(null) }}>
                         <div className="note-quote">{h.text}</div>
                         {h.note && <div className="note-text">{h.note}</div>}
                         <div className="note-meta">{h.page ? `стор. ${h.page} · ` : ''}{new Date(h.createdAt).toLocaleDateString('uk-UA')}</div>
@@ -388,7 +405,7 @@ export default function Reader({ bookId, jumpTo, onClose, settings, setSettings 
               {drawer === 'journal' && (
                 <JournalTab entries={journal} onAdd={addJournal} onRemove={removeJournal} onEdit={editJournal}
                   onJump={(j) => {
-                    if (j.char != null && apiRef.current?.goToChar) apiRef.current.goToChar(j.char)
+                    if (j.char != null && (j.version || '') === version && apiRef.current?.goToChar) apiRef.current.goToChar(j.char)
                     else apiRef.current?.goToPercent(j.percent || 0)
                     setDrawer(null)
                   }} />

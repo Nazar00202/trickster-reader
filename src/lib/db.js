@@ -9,9 +9,10 @@ import { openDB } from 'idb'
 //  shelves    — полички
 //  highlights — виділення маркером + нотатки
 //  journal    — щоденник думок до книги (без виділення)
+//  translations — переклади книг, ключ `${bookId}:${мова}`: { src: [], out: [], pdf }
 //  stats      — статистика читання по днях: { date: 'YYYY-MM-DD', seconds, pages, books: {id: sec} }
 
-const dbPromise = openDB('trickster-reader', 2, {
+const dbPromise = openDB('trickster-reader', 3, {
   upgrade(db, oldVersion) {
     if (oldVersion < 1) {
       db.createObjectStore('books', { keyPath: 'id' })
@@ -25,6 +26,7 @@ const dbPromise = openDB('trickster-reader', 2, {
       j.createIndex('bookId', 'bookId')
       db.createObjectStore('stats', { keyPath: 'date' })
     }
+    if (oldVersion < 3) db.createObjectStore('translations')
   }
 })
 
@@ -42,22 +44,25 @@ export async function putBook(book) {
   book.updatedAt = Date.now()
   return (await dbPromise).put('books', book)
 }
+// читання й запис в одній транзакції: переклад у фоні і читалка пишуть ту саму книгу
 export async function updateBook(id, patch) {
-  const db = await dbPromise
-  const book = await db.get('books', id)
+  const tx = (await dbPromise).transaction('books', 'readwrite')
+  const book = await tx.store.get(id)
   if (!book) return null
   // дата прочитання — для річної цілі
   if (patch.finished === true && !book.finished) patch.finishedAt = Date.now()
   if (patch.finished === false) patch.finishedAt = null
   Object.assign(book, patch, { updatedAt: Date.now() })
-  await db.put('books', book)
+  await tx.store.put(book)
+  await tx.done
   return book
 }
 export async function deleteBook(id) {
   const db = await dbPromise
-  const tx = db.transaction(['books', 'files', 'highlights', 'journal'], 'readwrite')
+  const tx = db.transaction(['books', 'files', 'highlights', 'journal', 'translations'], 'readwrite')
   tx.objectStore('books').delete(id)
   tx.objectStore('files').delete(id)
+  tx.objectStore('translations').delete(IDBKeyRange.bound(`${id}:`, `${id}:\uffff`))
   for (const store of ['highlights', 'journal']) {
     const keys = await tx.objectStore(store).index('bookId').getAllKeys(id)
     for (const key of keys) tx.objectStore(store).delete(key)
@@ -71,6 +76,36 @@ export async function getFile(id) {
 }
 export async function putFile(id, blob) {
   return (await dbPromise).put('files', blob, id)
+}
+
+// ---------- переклади ----------
+export async function getTranslation(id, lang) {
+  return (await dbPromise).get('translations', `${id}:${lang}`)
+}
+export async function putTranslation(id, lang, rec) {
+  return (await dbPromise).put('translations', rec, `${id}:${lang}`)
+}
+/** Коротка інформація про переклад у самій книзі: book.tr[lang] = { pct, title, author… } */
+export async function patchTranslationInfo(id, lang, patch) {
+  const tx = (await dbPromise).transaction('books', 'readwrite')
+  const book = await tx.store.get(id)
+  if (!book) return null
+  book.tr = { ...book.tr, [lang]: { ...book.tr?.[lang], ...patch } }
+  book.updatedAt = Date.now()
+  await tx.store.put(book)
+  await tx.done
+  return book
+}
+export async function deleteTranslation(id, lang) {
+  const tx = (await dbPromise).transaction(['books', 'translations'], 'readwrite')
+  tx.objectStore('translations').delete(`${id}:${lang}`)
+  const book = await tx.objectStore('books').get(id)
+  if (book) {
+    delete book.tr?.[lang]
+    if (book.version === lang) book.version = ''
+    tx.objectStore('books').put(book)
+  }
+  await tx.done
 }
 
 // ---------- полички ----------
@@ -159,6 +194,9 @@ export async function exportBackup() {
   const out = []
   for (const b of books) {
     const copy = { ...b }
+    // тексти перекладів у бекап не йдуть (як і файли книг)
+    delete copy.tr
+    delete copy.version
     if (b.coverBlob instanceof Blob) copy.coverBlob = await blobToDataUrl(b.coverBlob)
     out.push(copy)
   }

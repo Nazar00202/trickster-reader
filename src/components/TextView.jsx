@@ -1,10 +1,10 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
-import { loadFb2Xml, renderFb2 } from '../lib/fb2'
+import { applyTranslation, collectUnits, renderBook, translationMap, unitStarts } from '../lib/bookText'
 import { applyHighlights, offsetOf, rangeToOffsets } from '../lib/highlight'
 import { bionify, unbionify } from '../lib/bionic'
 import { flash, tapZone } from './readerUtils'
 
-// Читалка для текстових форматів (FB2, EPUB).
+// Читалка для текстових форматів (FB2, EPUB, MOBI) і для перекладів, зокрема перекладу PDF.
 // Два режими: безперервний скрол і сторінки (CSS-колонки + свайп з анімацією).
 // Позиція зберігається як номер символу від початку книги — тому вона не
 // злітає при зміні шрифту, режиму чи розміру екрана.
@@ -44,7 +44,44 @@ function rectOfChar(root, char) {
   return null
 }
 
-export default function TextView({ blob, book, highlights, settings, apiRef, onProgress, onToc, onTap, onMarkClick, onNote, onError, onReady }) {
+/** Місце, збережене в іншій мові (або на сторінці PDF) → символ у цьому тексті */
+function charFromOther(pos, { starts, total, pages }) {
+  if (!pos || !starts.length) return null
+  let i = pos.unit
+  if (i == null) {
+    if (!pages || !pos.page) return null
+    i = pages.findIndex((p) => p >= pos.page)
+    if (i < 0) i = starts.length - 1
+    let n = i
+    while (n < pages.length && pages[n] === pages[i]) n++
+    if (pages[i] === pos.page) i = Math.min(n - 1, i + Math.floor((n - i) * (pos.offset || 0)))
+    return starts[i]
+  }
+  if (i >= starts.length) return null
+  return starts[i] + Math.floor(((starts[i + 1] ?? total) - starts[i]) * (pos.frac || 0))
+}
+
+/** Символ → номер абзацу і частка всередині нього */
+function unitAt(char, { starts, total, pages }) {
+  if (char == null || !starts.length || char < starts[0]) return {}
+  let lo = 0
+  let hi = starts.length - 1
+  while (lo < hi) {
+    const m = (lo + hi + 1) >> 1
+    if (starts[m] <= char) lo = m
+    else hi = m - 1
+  }
+  const len = (starts[lo + 1] ?? total) - starts[lo]
+  const at = { unit: lo, frac: len > 0 ? Math.min(0.99, (char - starts[lo]) / len) : 0 }
+  if (pages) {
+    const a = pages.indexOf(pages[lo])
+    at.page = pages[lo]
+    at.offset = (lo - a) / (pages.lastIndexOf(pages[lo]) - a + 1)
+  }
+  return at
+}
+
+export default function TextView({ blob, book, version = '', translation, highlights, settings, apiRef, onProgress, onToc, onTap, onMarkClick, onNote, onError, onReady }) {
   const scrollerRef = useRef(null)
   const clipRef = useRef(null)
   const contentRef = useRef(null)
@@ -53,10 +90,11 @@ export default function TextView({ blob, book, highlights, settings, apiRef, onP
   const paged = settings.pageMode === 'pages'
 
   const percentRef = useRef(book.position?.percent ?? book.progress ?? 0)
-  const anchorRef = useRef(book.position?.char ?? null) // символ на початку екрана
+  const anchorRef = useRef((book.position?.version || '') === version ? book.position?.char ?? null : null) // символ на початку екрана
   const pageRef = useRef(0)
   const layoutRef = useRef({ step: 1, total: 1, tocPos: [] })
   const tocRef = useRef([])
+  const unitsRef = useRef({ starts: [], total: 0, pages: null })
   const swipeRef = useRef(null)
   const suppressClickRef = useRef(false)
   const anchorTimer = useRef(null)
@@ -68,18 +106,18 @@ export default function TextView({ blob, book, highlights, settings, apiRef, onP
     let cancelled = false
     ;(async () => {
       try {
-        let res
-        if (book.format === 'epub') {
-          const { renderEpub } = await import('../lib/epub')
-          res = await renderEpub(blob)
-        } else if (book.format === 'mobi') {
-          const { renderMobi } = await import('../lib/mobi')
-          res = await renderMobi(blob)
-        } else {
-          res = renderFb2(await loadFb2Xml(blob))
-        }
+        const res = await renderBook(book, blob, translation?.pdf)
         if (cancelled) { res.cleanup(); return }
         cleanup = res.cleanup
+        // абзаци рахуємо в оригіналі, щоб номери збігались в обох мовах
+        const units = collectUnits(res.root)
+        const pages = book.format === 'pdf'
+          ? units.map((u) => Number(u.nodes[0].parentElement.closest('[data-page]')?.dataset.page) || 1) : null
+        const marks = units.map((u) => { const m = document.createComment(''); u.nodes[0].before(m); return m })
+        if (translation) res.toc = applyTranslation(units, res.toc, translationMap(translation))
+        unitsRef.current = { ...unitStarts(res.root, marks), pages }
+        marks.forEach((m) => m.remove())
+        if (anchorRef.current == null) anchorRef.current = charFromOther(book.position, unitsRef.current)
         contentRef.current.replaceChildren(res.root)
         tocRef.current = res.toc
         onToc(res.toc)
@@ -106,7 +144,7 @@ export default function TextView({ blob, book, highlights, settings, apiRef, onP
     const box = (paged ? clipRef.current : scrollerRef.current).getBoundingClientRect()
     const cr = content.getBoundingClientRect()
     const left = paged ? box.left + settings.margin : Math.max(cr.left, box.left)
-    const top = box.top + (paged ? PAD_TOP : 0)
+    const top = box.top + PAD_TOP // туди ж goToRect ставить рядок, інакше місце сповзає вгору
     const lh = settings.fontSize * settings.lineHeight
     for (const dy of [lh * 0.5, lh * 1.5, lh * 3]) {
       for (const dx of [settings.fontSize * 2, 4, cr.width / 3]) {
@@ -405,7 +443,7 @@ export default function TextView({ blob, book, highlights, settings, apiRef, onP
     getPosition() {
       const c = charAtTop()
       if (c != null) anchorRef.current = c
-      return { char: anchorRef.current, percent: percentRef.current }
+      return { version, char: anchorRef.current, percent: percentRef.current, ...unitAt(anchorRef.current, unitsRef.current) }
     },
     goToToc(item) {
       const el = contentRef.current.querySelector(`#${CSS.escape(item.id)}`)

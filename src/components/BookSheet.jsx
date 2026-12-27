@@ -1,11 +1,14 @@
 import { useRef, useState } from 'react'
-import { deleteBook, putShelf, updateBook, uid } from '../lib/db'
+import { deleteBook, patchTranslationInfo, putShelf, updateBook, uid } from '../lib/db'
 import { Cover, Icon, Sheet, toast } from './ui'
 import CoverPicker from './CoverPicker'
+import { BookTranslate, VersionSwitch } from './Translate'
+import { shownBook } from '../lib/translateBook'
 
-export default function BookSheet({ book, shelves, onClose, onChanged, onOpen, onShelvesChanged }) {
-  const [mode, setMode] = useState('main') // main | shelves | edit | covers
-  const [form, setForm] = useState({ title: book.title, author: book.author })
+export default function BookSheet({ book, shelves, onClose, onChanged, onOpen, onShelvesChanged, initialMode = 'main' }) {
+  const [mode, setMode] = useState(initialMode) // main | shelves | edit | covers | translate
+  const shown = shownBook(book) // назва й опис вибраною мовою
+  const [form, setForm] = useState({ title: '', author: '' })
   const [newShelf, setNewShelf] = useState('')
   const imgRef = useRef(null)
 
@@ -48,13 +51,20 @@ export default function BookSheet({ book, shelves, onClose, onChanged, onOpen, o
 
   async function saveEdit(e) {
     e.preventDefault()
-    await updateBook(book.id, { title: form.title.trim() || book.title, author: form.author.trim() })
+    const patch = { title: form.title.trim() || shown.title, author: form.author.trim() }
+    if (shown !== book) await patchTranslationInfo(book.id, book.version, patch)
+    else await updateBook(book.id, patch)
     setMode('main')
     onChanged()
   }
 
+  async function pickVersion(version) {
+    await updateBook(book.id, { version })
+    onChanged()
+  }
+
   async function remove() {
-    if (!confirm(`Видалити «${book.title}» разом із закладками?`)) return
+    if (!confirm(`Видалити «${shown.title}» разом із закладками?`)) return
     await deleteBook(book.id)
     onClose()
     window.dispatchEvent(new CustomEvent('library-changed'))
@@ -73,14 +83,14 @@ export default function BookSheet({ book, shelves, onClose, onChanged, onOpen, o
   }
 
   return (
-    <Sheet title={mode === 'shelves' ? 'Полички' : mode === 'edit' ? 'Редагувати' : book.title} onClose={onClose}>
+    <Sheet title={mode === 'shelves' ? 'Полички' : mode === 'edit' ? 'Редагувати' : mode === 'translate' ? 'Переклад книги' : shown.title} onClose={onClose}>
       {mode === 'main' && (
         <>
           <div className="book-head">
-            <div className="book-head-cover"><Cover book={book} /></div>
+            <div className="book-head-cover"><Cover book={shown} /></div>
             <div>
-              <div className="bh-title">{book.title}</div>
-              <div className="muted">{book.author}</div>
+              <div className="bh-title">{shown.title}</div>
+              <div className="muted">{shown.author}</div>
               <div className="muted small">
                 {(book.formatLabel || book.format).toUpperCase()} · {(book.size / 1024 / 1024).toFixed(1)} МБ · {Math.round((book.progress || 0) * 100)}%
               </div>
@@ -93,8 +103,10 @@ export default function BookSheet({ book, shelves, onClose, onChanged, onOpen, o
               )}
             </div>
           </div>
-          {book.annotation && <p className="annotation-text">{book.annotation}</p>}
+          <VersionSwitch book={book} onPick={pickVersion} />
+          {shown.annotation && <p className="annotation-text">{shown.annotation}</p>}
           <button className="row" onClick={onOpen}><Icon name="book" /> Читати</button>
+          <button className="row" onClick={() => setMode('translate')}><Icon name="translate" /> {book.tr && Object.keys(book.tr).length ? 'Переклад' : 'Перекласти'}</button>
           <button className="row" onClick={() => setMode('shelves')}><Icon name="shelf" /> Полички</button>
           <button className="row" onClick={() => setMode('covers')}><Icon name="globe" /> Знайти обкладинку в інтернеті</button>
           <button className="row" onClick={() => imgRef.current.click()}><Icon name="image" /> Поставити свою обкладинку</button>
@@ -102,7 +114,7 @@ export default function BookSheet({ book, shelves, onClose, onChanged, onOpen, o
             <button className="row" onClick={removeCover}><Icon name="close" /> Прибрати обкладинку</button>
           )}
           <button className="row" onClick={toggleFinished}><Icon name="check" /> {book.finished ? 'Позначити непрочитаною' : 'Позначити прочитаною'}</button>
-          <button className="row" onClick={() => setMode('edit')}><Icon name="edit" /> Змінити назву / автора</button>
+          <button className="row" onClick={() => { setForm({ title: shown.title, author: shown.author }); setMode('edit') }}><Icon name="edit" /> Змінити назву / автора</button>
           <button className="row danger" onClick={remove}><Icon name="trash" /> Видалити книгу</button>
           <input ref={imgRef} type="file" hidden accept="image/*" onChange={(e) => { setOwnCover(e.target.files[0]); e.target.value = '' }} />
         </>
@@ -124,6 +136,14 @@ export default function BookSheet({ book, shelves, onClose, onChanged, onOpen, o
             <button className="btn" type="submit"><Icon name="plus" size={18} /></button>
           </form>
           <button className="btn wide" onClick={() => setMode('main')}>Готово</button>
+        </>
+      )}
+
+      {mode === 'translate' && (
+        <>
+          <div className="bh-title">{shown.title}</div>
+          <BookTranslate book={book} />
+          <button className="btn wide" onClick={() => setMode('main')}>До книги</button>
         </>
       )}
 

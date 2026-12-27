@@ -7,6 +7,8 @@ import { takeSharedFiles, onIncomingFiles, isTouchDevice } from '../lib/incoming
 import { usePersisted } from '../lib/settings'
 import { Cover, Icon, IconButton, Sheet, toast } from './ui'
 import BookSheet from './BookSheet'
+import { TranslatorSheet } from './Translate'
+import { isRunning, jobPercent, shownBook, useTranslateJob } from '../lib/translateBook'
 
 const SORTS = {
   recent: 'Нещодавно відкриті',
@@ -33,7 +35,10 @@ export default function Library({ onOpen, onStats }) {
   const [searchOpen, setSearchOpen] = useState(false)
   const [menuOpen, setMenuOpen] = useState(false)
   const [sortOpen, setSortOpen] = useState(false)
-  const [activeBook, setActiveBook] = useState(null)
+  const [active, setActive] = useState(null) // { id, mode }
+  const [translatorOpen, setTranslatorOpen] = useState(false)
+  const job = useTranslateJob()
+  const activeBook = active && books.find((b) => b.id === active.id)
   const [shelfEdit, setShelfEdit] = useState(null) // {id?, name}
   const [busy, setBusy] = useState(null)
   const [drag, setDrag] = useState(false)
@@ -59,12 +64,15 @@ export default function Library({ onOpen, onStats }) {
   }, [shelves, shelf, setShelf])
 
   const visible = useMemo(() => {
-    let list = books
+    let list = books.map(shownBook)
     if (shelf === 'reading') list = list.filter((b) => b.progress > 0 && !b.finished)
     else if (shelf === 'finished') list = list.filter((b) => b.finished)
     else if (shelf !== 'all') list = list.filter((b) => b.shelfIds?.includes(shelf))
     const q = query.trim().toLowerCase()
-    if (q) list = list.filter((b) => `${b.title} ${b.author}`.toLowerCase().includes(q))
+    if (q) list = list.filter((b) => {
+      const o = books.find((x) => x.id === b.id) // шукаємо і за оригінальною назвою
+      return `${b.title} ${b.author} ${o.title} ${o.author}`.toLowerCase().includes(q)
+    })
     const cmp = {
       recent: (a, b) => (b.lastOpenedAt || b.addedAt) - (a.lastOpenedAt || a.addedAt),
       added: (a, b) => b.addedAt - a.addedAt,
@@ -169,7 +177,7 @@ export default function Library({ onOpen, onStats }) {
     let seed = 0
     for (const ch of dayKey()) seed = (seed * 31 + ch.charCodeAt(0)) >>> 0
     const h = list[(seed + quoteShift) % list.length]
-    return { h, book: books.find((b) => b.id === h.bookId) }
+    return { h, book: shownBook(books.find((b) => b.id === h.bookId)) }
   }, [allHl, books, quoteShift])
 
   return (
@@ -259,6 +267,12 @@ export default function Library({ onOpen, onStats }) {
       )}
 
       {busy && <div className="busy">{busy}</div>}
+      {job && (
+        <button className="busy tr-job" onClick={() => setActive({ id: job.bookId, mode: 'translate' })}>
+          <Icon name="translate" size={18} />
+          <span>{isRunning(job) ? `Перекладаю «${job.title}» · ${jobPercent(job)}%` : `Переклад «${job.title}» зупинився. Натисни, щоб продовжити`}</span>
+        </button>
+      )}
 
       {visible.length === 0 ? (
         <div className="empty">
@@ -281,6 +295,7 @@ export default function Library({ onOpen, onStats }) {
             <article key={b.id} className="tile">
               <button className="tile-cover" onClick={() => onOpen(b.id)} aria-label={`Читати ${b.title}`}>
                 <Cover book={b} />
+                {b.version && b.tr?.[b.version] && <span className="badge lang">{b.version === 'uk' ? 'УКР' : 'EN'}</span>}
                 {b.finished ? <span className="badge done"><Icon name="check" size={14} /></span>
                   : b.progress > 0 ? <div className="progress"><div style={{ width: `${Math.round(b.progress * 100)}%` }} /></div> : null}
               </button>
@@ -289,7 +304,7 @@ export default function Library({ onOpen, onStats }) {
                   <div className="tile-title">{b.title}</div>
                   <div className="tile-author">{b.author || ' '}</div>
                 </div>
-                <IconButton icon="dots" label="Дії з книгою" onClick={() => setActiveBook(b)} />
+                <IconButton icon="dots" label="Дії з книгою" onClick={() => setActive({ id: b.id, mode: 'main' })} />
               </div>
             </article>
           ))}
@@ -319,6 +334,7 @@ export default function Library({ onOpen, onStats }) {
         <Sheet title="Меню" onClose={() => setMenuOpen(false)}>
           <button className="row" onClick={() => { setMenuOpen(false); fileRef.current.click() }}><Icon name="plus" /> Додати книги</button>
           <button className="row" onClick={() => { setMenuOpen(false); setShelfEdit({ name: '' }) }}><Icon name="shelf" /> Нова поличка</button>
+          <button className="row" onClick={() => { setMenuOpen(false); setTranslatorOpen(true) }}><Icon name="translate" /> Перекладач</button>
           <button className="row" onClick={() => { setMenuOpen(false); onStats() }}><Icon name="chart" /> Статистика і ціль на рік</button>
           <button className="row" onClick={doExport}><Icon name="download" /> Зберегти бекап (закладки, полички, прогрес)</button>
           <button className="row" onClick={() => { setMenuOpen(false); backupRef.current.click() }}><Icon name="upload" /> Відновити з бекапу</button>
@@ -340,17 +356,20 @@ export default function Library({ onOpen, onStats }) {
         </Sheet>
       )}
 
+      {translatorOpen && (
+        <TranslatorSheet books={books} onClose={() => setTranslatorOpen(false)}
+          onPickBook={(b) => { setTranslatorOpen(false); setActive({ id: b.id, mode: 'translate' }) }} />
+      )}
+
       {activeBook && (
         <BookSheet
+          key={`${active.id}-${active.mode}`}
+          initialMode={active.mode}
           book={activeBook}
           shelves={shelves}
-          onClose={() => setActiveBook(null)}
-          onChanged={async () => {
-            await reload()
-            const fresh = (await getBooks()).find((b) => b.id === activeBook.id)
-            setActiveBook(fresh || null)
-          }}
-          onOpen={() => { setActiveBook(null); onOpen(activeBook.id) }}
+          onClose={() => setActive(null)}
+          onChanged={reload}
+          onOpen={() => { setActive(null); onOpen(activeBook.id) }}
           onShelvesChanged={reload}
         />
       )}

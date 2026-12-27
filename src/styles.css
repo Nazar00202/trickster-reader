@@ -536,3 +536,17 @@ b.bio { font-weight: 700; }
 .mobi .pagebreak { break-after: page; height: 1.5em; }
 .mobi .img { display: block; text-align: center; margin: .6em 0; }
 .mobi table { max-width: 100%; }
+
+/* ---------- переклад ---------- */
+.tr-book { display: flex; flex-direction: column; gap: 10px; margin-top: 10px; }
+.tr-book p { margin: 0; }
+.tr-book .btn.wide { margin-top: 0; }
+.tr-langs { display: flex; align-items: center; gap: 10px; }
+.tr-langs select { flex: 1; min-width: 0; }
+.tr-error { color: var(--danger); }
+.tr-item { min-width: 0; text-align: left; }
+.tr-item b { display: block; font-weight: 600; }
+.tr-item small { color: var(--fg2); }
+.tr-job { display: flex; align-items: center; gap: 10px; width: calc(100% - 32px); text-align: left; }
+.tr-job svg { flex-shrink: 0; color: var(--accent); }
+.badge.lang { position: absolute; right: 6px; top: 6px; padding: 2px 7px; border-radius: 6px; background: rgb(0 0 0 / .65); color: #fff; font-size: 11px; font-weight: 700; }
