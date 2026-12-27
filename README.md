@@ -67,7 +67,7 @@ src/
   lib/
     db.js                 IndexedDB: books, files, shelves, highlights
     fb2.js                парсер FB2 → HTML
-    translator.js         рушії перекладу (Google, Microsoft), порт з NEXUS
+    translator.js         рушій перекладу (Google + переклад на пристрої), порт з NEXUS
     translateBook.js      фоновий переклад книги, прогрес, продовження
     bookText.js           абзаци книги ↔ переклад, текст із PDF
     pdf.js                pdf.js, метадані, обкладинка з 1-ї сторінки

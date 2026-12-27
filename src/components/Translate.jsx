@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import { usePersisted } from '../lib/settings'
-import { FROM_LANGS, MAX_TEXT, TO_LANGS, Stopped, translateText } from '../lib/translator'
+import { FROM_LANGS, MAX_TEXT, TO_LANGS, Stopped, resetLimits, translateText } from '../lib/translator'
 import { isRunning, jobPercent, removeTranslation, shownBook, startTranslation, stopTranslation, useTranslateJob } from '../lib/translateBook'
 import { formatDuration } from '../lib/stats'
 import { Icon, Sheet, toast } from './ui'
@@ -58,7 +58,7 @@ export function BookTranslate({ book }) {
         <button className="btn wide" onClick={stopTranslation}>Зупинити</button>
       ) : pct < 100 && (
         <button className="btn primary wide" disabled={other} onClick={() => startTranslation(book, langs.from, to)}>
-          {info ? 'Продовжити переклад' : 'Перекласти книгу'}
+          {info || mine?.phase === 'error' ? 'Продовжити переклад' : 'Перекласти книгу'}
         </button>
       )}
       {other && <p className="muted small">Зараз перекладається «{job.title}». Дочекайся або зупини.</p>}
@@ -68,7 +68,7 @@ export function BookTranslate({ book }) {
         }}><Icon name="trash" /> Видалити цей переклад</button>
       )}
       <p className="muted small">
-        Можна читати далі, але не закривай застосунок. Якщо переклад перерветься, він продовжиться з того ж місця. Текст книги йде на сервери Google або Microsoft Translate.
+        Можна читати далі, але не закривай застосунок. Якщо переклад перерветься, він продовжиться з того ж місця. Текст книги йде на сервери Google Translate.
         {book.format === 'pdf' && ' Переклад PDF буде звичайним текстом, без картинок і верстки сторінок.'}
       </p>
     </div>
@@ -136,6 +136,7 @@ function TextTranslate() {
     ctl.current = new AbortController()
     setBusy(true)
     setNote('')
+    resetLimits()
     try {
       setOut(await translateText(src, { ...langs, signal: ctl.current.signal, onWait: setNote }))
     } catch (e) {

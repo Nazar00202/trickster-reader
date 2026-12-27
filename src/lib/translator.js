@@ -1,5 +1,7 @@
 // Рушій перекладу. Порт «Перекладача» з NEXUS (resources/perekladach/perekladach.py):
-// кілька безкоштовних рушіїв, частини до 1800 символів, повтори й перемикання при лімітах.
+// частини до 1800 символів, рівний темп запитів, очікування при лімітах. Основний рушій —
+// Google, запасний — вбудований у Chrome переклад на пристрої (ПК, Android з Chrome 161).
+// Microsoft прибрано: edge.microsoft.com/translate/auth з літа 2026 віддає 404.
 
 export const FROM_LANGS = { auto: 'Визначити', ru: 'Російська', en: 'Англійська', uk: 'Українська' }
 export const TO_LANGS = { uk: 'Українська', en: 'Англійська' }
@@ -8,8 +10,8 @@ export const MAX_TEXT = 50_000
 const MAX_CHUNK = 1800
 const GET_LIMIT = 6000 // довжина закодованого тексту в адресі
 const TIMEOUT = 25_000
-const RETRIES = 5
-const COOLDOWN = 10 * 60_000
+const PACE = 700 // пауза між запитами, щоб Google не обмежував
+const WAITS = [1, 3, 5, 10, 10, 10] // хвилини очікування, коли Google відмовляє
 
 class RateLimited extends Error {}
 class Mismatch extends Error {}
@@ -80,32 +82,45 @@ async function googleGet(texts, from, to, signal) {
   return out
 }
 
-let msToken = null
-let msTime = 0
-async function microsoft(texts, from, to, signal) {
-  for (const attempt of [0, 1]) {
-    if (attempt || !msToken || Date.now() - msTime > 8 * 60_000) {
-      msToken = (await request('https://edge.microsoft.com/translate/auth', {}, signal)).trim()
-      msTime = Date.now()
-    }
-    const q = new URLSearchParams({ ...(from === 'auto' ? {} : { from }), to, 'api-version': '3.0' })
-    try {
-      const raw = await request(`https://api-edge.cognitive.microsofttranslator.com/translate?${q}`, {
-        method: 'POST',
-        headers: { Authorization: `Bearer ${msToken}`, 'Content-Type': 'application/json' },
-        body: JSON.stringify(texts.map((Text) => ({ Text })))
-      }, signal)
-      const out = JSON.parse(raw).map((x) => x.translations[0].text.trim())
-      if (out.length !== texts.length) throw new Mismatch()
-      return out
-    } catch (e) {
-      if (e.status !== 401 || attempt) throw e
-    }
-  }
+// ---------- переклад на пристрої (Chrome Translator API) ----------
+const local = {}
+
+/** Викликати з натискання кнопки: перше завантаження моделі браузер дозволяє лише так */
+export function prepareLocal(from, to) {
+  if (!('Translator' in self) || from === 'auto' || from === to) return null
+  const key = `${from}-${to}`
+  local[key] ||= (async () => {
+    const pair = { sourceLanguage: from, targetLanguage: to }
+    if (await self.Translator.availability(pair) === 'unavailable') return null
+    return self.Translator.create(pair)
+  })().catch(() => { delete local[key]; return null })
+  return local[key]
 }
 
-const ENGINES = { googlePost, googleGet, microsoft }
-const cool = {}
+const quiet = (p) => { p.catch(() => {}); return p }
+
+async function onDevice(texts, from, to, signal) {
+  // модель може вантажитись довго або зависнути — зупинка й таймаут працюють завжди
+  const timer = new AbortController()
+  const limit = (promise, ms) => Promise.race([promise, quiet(sleep(ms, timer.signal).then(() => null))])
+  const stop = () => timer.abort()
+  if (signal?.aborted) throw new Stopped()
+  signal?.addEventListener('abort', stop)
+  try {
+    const tr = await limit(prepareLocal(from, to), 60_000)
+    if (!tr) return null
+    const out = []
+    for (const t of texts) {
+      const res = await limit(tr.translate(t), 60_000)
+      if (typeof res !== 'string') return null
+      out.push(res.replace(/\s+/g, ' ').trim())
+    }
+    return out
+  } finally {
+    signal?.removeEventListener('abort', stop)
+    timer.abort()
+  }
+}
 
 function sleep(ms, signal) {
   return new Promise((res, rej) => {
@@ -116,57 +131,83 @@ function sleep(ms, signal) {
   })
 }
 
-const explain = (e) => !navigator.onLine ? 'Нема інтернету'
-  : e?.name === 'AbortError' ? 'Перекладач не відповідає'
-    : e instanceof TypeError ? 'Не вдалось з\'єднатися з перекладачем'
-      : `Перекладач: ${e?.message || 'помилка'}`
+// ---------- Google: темп і ліміти ----------
+let nextAt = 0
+let blockedUntil = 0
+let strikes = 0
+let postBroken = false
 
-/** Перекладає список рядків (без \n усередині). Повертає список такої ж довжини. */
-async function translateList(texts, { from, to, signal, onWait }) {
-  let delay = 3000
-  let last = null
-  for (let attempt = 1; attempt <= RETRIES;) {
-    const ready = Object.keys(ENGINES).filter((n) => (cool[n] || 0) <= Date.now())
-    if (!ready.length) { // усі обмежили запити — чекаємо найближчий
-      const ms = Math.max(1000, Math.min(...Object.values(cool)) - Date.now())
-      onWait?.(`Перекладачі обмежили запити, чекаю ще ~${Math.ceil(ms / 60_000)} хв`)
-      await sleep(Math.min(ms, 30_000), signal)
-      continue
+export const googleBlocked = () => blockedUntil > Date.now()
+/** Нова спроба вручну — не чекаємо попередньої паузи */
+export function resetLimits() { blockedUntil = 0; strikes = 0 }
+
+async function google(texts, from, to, signal) {
+  const at = Math.max(Date.now(), nextAt)
+  nextAt = at + PACE
+  if (at > Date.now()) await sleep(at - Date.now(), signal)
+  const run = async (list) => {
+    if (!postBroken) {
+      try { return await googlePost(list, from, to, signal) } catch (e) {
+        if (!(e instanceof TypeError)) throw e // TypeError — браузер не отримав відповіді
+      }
     }
-    const broken = []
-    for (const name of ready) {
-      const run = (t) => ENGINES[name](t, from, to, signal)
+    const out = await googleGet(list, from, to, signal)
+    postBroken = true
+    return out
+  }
+  try { return await run(texts) } catch (e) {
+    if (!(e instanceof Mismatch)) throw e
+    const out = [] // рядки злиплися — по одному, щоб нічого не з'їхало
+    for (const t of texts) {
+      await sleep(PACE / 2, signal)
+      out.push((await run([t]).catch((x) => {
+        if (x instanceof Mismatch) return [t]
+        throw x
+      }))[0])
+    }
+    return out
+  }
+}
+
+const clock = (ms) => new Date(ms).toLocaleTimeString('uk-UA', { hour: '2-digit', minute: '2-digit' })
+
+/** Перекладає список рядків (без \n усередині). Повертає список такої ж довжини.
+ *  patient — чекати, поки Google знову відповість (для книг), інакше одразу помилка. */
+async function translateList(texts, { from, to, signal, onWait, patient }) {
+  for (;;) {
+    if (!googleBlocked()) {
+      const started = Date.now()
       try {
-        let out
-        try { out = await run(texts) } catch (e) {
-          if (!(e instanceof Mismatch)) throw e
-          out = [] // рядки злиплися — по одному, щоб нічого не з'їхало
-          for (const t of texts) {
-            out.push((await run([t]).catch((x) => {
-              if (x instanceof Mismatch) return [t]
-              throw x
-            }))[0])
-          }
-        }
-        // хто не відповів, коли інший працює, — відпочиває, щоб не гальмувати кожну частину
-        for (const b of broken) cool[b] = Date.now() + COOLDOWN
+        const out = await google(texts, from, to, signal)
+        strikes = 0
         onWait?.('')
         return out
       } catch (e) {
         if (e instanceof Stopped) throw e
-        last = e
-        if (e instanceof RateLimited) cool[name] = Date.now() + COOLDOWN
-        else broken.push(name)
+        if (!navigator.onLine) {
+          if (!patient) throw new Error('Нема інтернету')
+          onWait?.('Нема інтернету. Продовжу, коли з\'явиться')
+          await sleep(5000, signal)
+          continue
+        }
+        console.warn('google translate', e)
+        // відмова 429 приходить без дозволу читати її, тому для браузера це теж TypeError.
+        // Одна серія відмов паралельних запитів рахується один раз.
+        if (blockedUntil < started) {
+          if (strikes >= WAITS.length) throw new Error('Google Translate не відповідає вже довго. Спробуй пізніше: перекладене збережено')
+          blockedUntil = Date.now() + WAITS[strikes++] * 60_000
+        }
       }
     }
-    if (attempt < RETRIES) {
-      onWait?.(`${explain(last)}. Пробую ще раз…`)
-      await sleep(delay, signal)
-      delay = Math.min(delay * 2, 60_000)
+    const out = await onDevice(texts, from, to, signal).catch((e) => { if (e instanceof Stopped) throw e; return null })
+    if (out) {
+      onWait?.('Google тимчасово обмежив запити, перекладаю на самому пристрої')
+      return out
     }
-    attempt++
+    if (!patient) throw new Error('Google тимчасово обмежив запити. Спробуй за кілька хвилин або вимкни VPN')
+    onWait?.(`Google тимчасово обмежив запити. Спробую сам о ${clock(blockedUntil)}. Якщо ввімкнено VPN, вимкни його і натисни «Зупинити», потім «Продовжити»`)
+    await sleep(Math.min(5000, Math.max(500, blockedUntil - Date.now())), signal)
   }
-  throw new Error(explain(last))
 }
 
 function splitLong(text) {

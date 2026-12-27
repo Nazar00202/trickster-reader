@@ -1,13 +1,13 @@
 import { useSyncExternalStore } from 'react'
 import { deleteTranslation, getBook, getFile, getTranslation, patchTranslationInfo, putTranslation, updateBook } from './db'
 import { collectUnits, extractPdf, renderBook, sourceTexts, translationMap } from './bookText'
-import { Stopped, detectLang, makeGroups, translateGroup } from './translator'
+import { Stopped, detectLang, googleBlocked, makeGroups, prepareLocal, resetLimits, translateGroup } from './translator'
 import { toast } from '../components/ui'
 
 // Переклад цілої книги. Іде у фоні, поки застосунок відкритий (можна читати далі),
 // одночасно — одна книга. Перекладене зберігається, тож після зупинки продовжує з місця.
 
-const WORKERS = 3
+const WORKERS = 2
 const SAVE_MS = 8000
 
 let job = null // { bookId, title, to, phase: prep|work|error, done, total, note, startedAt, startDone }
@@ -37,6 +37,12 @@ export async function removeTranslation(bookId, to) {
 
 export async function startTranslation(book, from, to) {
   if (isRunning(job)) { toast('Зачекай: вже перекладається інша книга'); return }
+  if (googleBlocked()) {
+    // Google щойно відмовляв: готуємо переклад на пристрої, поки діє натискання кнопки
+    const known = book.tr?.[to]?.from
+    prepareLocal(from !== 'auto' ? from : known || (/[а-яіїєґ]/i.test(book.title) ? (to === 'uk' ? 'ru' : 'uk') : 'en'), to)
+  }
+  resetLimits()
   ctl = new AbortController()
   const { signal } = ctl
   job = null
@@ -112,7 +118,7 @@ async function run(bookId, from, to, signal) {
     while (next < groups.length && !inner.signal.aborted) {
       const g = groups[next++]
       const out = await translateGroup(g.map((i) => src[i]), {
-        from, to, signal: inner.signal, onWait: (note) => { if (job.note !== note) set({ note }) }
+        from, to, patient: true, signal: inner.signal, onWait: (note) => { if (job.note !== note) set({ note }) }
       })
       g.forEach((i, k) => { rec.out[i] = out[k] || src[i] })
       done += sum(g)
