@@ -94,8 +94,8 @@ export async function importFile(file, { shelfId, format } = {}) {
 
   const id = await hashBlob(file)
   const existing = await getBook(id)
-  await putFile(id, file)
   if (existing) {
+    await putFile(id, file)
     if (shelfId && !existing.shelfIds?.includes(shelfId)) {
       existing.shelfIds = [...(existing.shelfIds || []), shelfId]
       await putBook(existing)
@@ -137,6 +137,8 @@ export async function importFile(file, { shelfId, format } = {}) {
     lastOpenedAt: null,
     finished: false
   }
+  // файл зберігаємо лише тепер: якщо книга не розібралась, вона не займає місце в пам'яті
+  await putFile(id, file)
   await putBook(book)
 
   // обкладинки нема у файлі — шукаємо в інтернеті (у фоні)

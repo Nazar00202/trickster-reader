@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import { getBooks, getStats } from './db'
+import { getBooks, getStats } from './db.js'
 
 // Дата в локальному часовому поясі: 'YYYY-MM-DD'
 export function dayKey(d = new Date()) {
@@ -57,8 +57,10 @@ export function secPerPage(stats) {
 
 export function formatDuration(sec) {
   sec = Math.max(0, Math.round(sec))
-  const h = Math.floor(sec / 3600)
-  const m = Math.round((sec % 3600) / 60)
+  // спершу округлюємо до хвилин, інакше 59:50 показувалось як «60 хв»
+  const total = Math.round(sec / 60)
+  const h = Math.floor(total / 60)
+  const m = total % 60
   if (h && m) return `${h} год ${m} хв`
   if (h) return `${h} год`
   if (m) return `${m} хв`
