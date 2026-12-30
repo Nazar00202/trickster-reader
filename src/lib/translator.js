@@ -1,6 +1,8 @@
+import { GEMINI_CHUNK, geminiKey, geminiList, resetGemini } from './gemini'
+
+// Є ключ Gemini — перекладає він (офіційний ліміт, вистачає на книги). Без ключа — Google Translate.
 // Рушій перекладу. Порт «Перекладача» з NEXUS (resources/perekladach/perekladach.py):
-// частини до 1800 символів, рівний темп запитів, очікування при лімітах. Основний рушій —
-// Google, запасний — вбудований у Chrome переклад на пристрої (ПК, Android з Chrome 161).
+// частини до 1800 символів, рівний темп запитів, очікування при лімітах. Запасний рушій — вбудований у Chrome переклад на пристрої (ПК, Android з Chrome 161).
 // Microsoft прибрано: edge.microsoft.com/translate/auth з літа 2026 віддає 404.
 
 export const FROM_LANGS = { auto: 'Визначити', ru: 'Російська', en: 'Англійська', uk: 'Українська' }
@@ -122,7 +124,7 @@ async function onDevice(texts, from, to, signal) {
   }
 }
 
-function sleep(ms, signal) {
+export function sleep(ms, signal) {
   return new Promise((res, rej) => {
     const stop = () => { clearTimeout(t); rej(new Stopped()) }
     const t = setTimeout(() => { signal?.removeEventListener('abort', stop); res() }, ms)
@@ -139,7 +141,8 @@ let postBroken = false
 
 export const googleBlocked = () => blockedUntil > Date.now()
 /** Нова спроба вручну — не чекаємо попередньої паузи */
-export function resetLimits() { blockedUntil = 0; strikes = 0 }
+export function resetLimits() { blockedUntil = 0; strikes = 0; resetGemini() }
+const chunk = () => (geminiKey() ? GEMINI_CHUNK : MAX_CHUNK)
 
 async function google(texts, from, to, signal) {
   const at = Math.max(Date.now(), nextAt)
@@ -171,10 +174,31 @@ async function google(texts, from, to, signal) {
 
 const clock = (ms) => new Date(ms).toLocaleTimeString('uk-UA', { hour: '2-digit', minute: '2-digit' })
 
+/** Абзац, від якого Gemini відмовився: пробуємо Google Translate, інакше лишаємо оригінал */
+async function rescue(text, from, to, signal) {
+  if (googleBlocked()) return text
+  try {
+    const out = []
+    for (const part of splitLong(text, MAX_CHUNK)) out.push((await google([part], from, to, signal))[0])
+    return out.join(' ')
+  } catch (e) {
+    if (e instanceof Stopped) throw e
+    return text
+  }
+}
+
 /** Перекладає список рядків (без \n усередині). Повертає список такої ж довжини.
  *  patient — чекати, поки Google знову відповість (для книг), інакше одразу помилка. */
 async function translateList(texts, { from, to, signal, onWait, patient }) {
   for (;;) {
+    // ключ могли додати, поки чекали на Google, тому перевіряємо щоразу
+    if (geminiKey()) {
+      const out = await geminiList(texts, { from, to, signal, onWait })
+      for (let i = 0; i < out.length; i++) {
+        if (out[i] == null) out[i] = await rescue(texts[i], from, to, signal)
+      }
+      return out
+    }
     if (!googleBlocked()) {
       const started = Date.now()
       try {
@@ -210,15 +234,15 @@ async function translateList(texts, { from, to, signal, onWait, patient }) {
   }
 }
 
-function splitLong(text) {
+function splitLong(text, max) {
   const parts = []
-  while (text.length > MAX_CHUNK) {
+  while (text.length > max) {
     let cut = -1
     for (const sep of ['. ', '! ', '? ', '; ', ', ', ' ']) {
-      cut = text.lastIndexOf(sep, MAX_CHUNK)
-      if (cut > MAX_CHUNK / 3) break
+      cut = text.lastIndexOf(sep, max)
+      if (cut > max / 3) break
     }
-    cut = cut > 0 ? cut + 1 : MAX_CHUNK
+    cut = cut > 0 ? cut + 1 : max
     parts.push(text.slice(0, cut).trim())
     text = text.slice(cut).trim()
   }
@@ -228,12 +252,13 @@ function splitLong(text) {
 
 /** Групує номери рядків так, щоб група влазила в один запит (довгий рядок — окрема група) */
 export function makeGroups(texts, indexes) {
+  const max = chunk()
   const groups = []
   let cur = []
   let size = 0
   for (const i of indexes) {
     const len = texts[i].length + 1
-    if (cur.length && size + len > MAX_CHUNK) { groups.push(cur); cur = []; size = 0 }
+    if (cur.length && size + len > max) { groups.push(cur); cur = []; size = 0 }
     cur.push(i)
     size += len
   }
@@ -242,9 +267,10 @@ export function makeGroups(texts, indexes) {
 }
 
 export async function translateGroup(texts, opts) {
-  if (texts.length > 1 || texts[0].length <= MAX_CHUNK) return translateList(texts, opts)
+  const max = chunk()
+  if (texts.length > 1 || texts[0].length <= max) return translateList(texts, opts)
   const out = []
-  for (const part of splitLong(texts[0])) out.push((await translateList([part], opts))[0])
+  for (const part of splitLong(texts[0], max)) out.push((await translateList([part], opts))[0])
   return [out.join(' ')]
 }
 

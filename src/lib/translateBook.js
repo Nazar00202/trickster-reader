@@ -2,6 +2,7 @@ import { useSyncExternalStore } from 'react'
 import { deleteTranslation, getBook, getFile, getTranslation, patchTranslationInfo, putTranslation, updateBook } from './db'
 import { collectUnits, extractPdf, renderBook, sourceTexts, translationMap } from './bookText'
 import { Stopped, detectLang, googleBlocked, makeGroups, prepareLocal, resetLimits, translateGroup } from './translator'
+import { geminiKey } from './gemini'
 import { toast } from '../components/ui'
 
 // Переклад цілої книги. Іде у фоні, поки застосунок відкритий (можна читати далі),
@@ -37,7 +38,7 @@ export async function removeTranslation(bookId, to) {
 
 export async function startTranslation(book, from, to) {
   if (isRunning(job)) { toast('Зачекай: вже перекладається інша книга'); return }
-  if (googleBlocked()) {
+  if (googleBlocked() && !geminiKey()) {
     // Google щойно відмовляв: готуємо переклад на пристрої, поки діє натискання кнопки
     const known = book.tr?.[to]?.from
     prepareLocal(from !== 'auto' ? from : known || (/[а-яіїєґ]/i.test(book.title) ? (to === 'uk' ? 'ru' : 'uk') : 'en'), to)

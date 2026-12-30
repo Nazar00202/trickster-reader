@@ -543,6 +543,11 @@ b.bio { font-weight: 700; }
 .tr-book .btn.wide { margin-top: 0; }
 .tr-langs { display: flex; align-items: center; gap: 10px; }
 .tr-langs select { flex: 1; min-width: 0; }
+.tr-key { display: flex; flex-direction: column; gap: 10px; }
+.tr-key a { color: var(--accent); }
+.tr-key.on { flex-direction: row; align-items: center; justify-content: space-between; }
+.tr-key.on span { display: flex; align-items: center; gap: 8px; }
+.tr-key.on svg { color: var(--accent); }
 .tr-error { color: var(--danger); }
 .tr-item { min-width: 0; text-align: left; }
 .tr-item b { display: block; font-weight: 600; }

@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { usePersisted } from '../lib/settings'
 import { FROM_LANGS, MAX_TEXT, TO_LANGS, Stopped, resetLimits, translateText } from '../lib/translator'
+import { checkGeminiKey, geminiKey, setGeminiKey } from '../lib/gemini'
 import { isRunning, jobPercent, removeTranslation, shownBook, startTranslation, stopTranslation, useTranslateJob } from '../lib/translateBook'
 import { formatDuration } from '../lib/stats'
 import { Icon, Sheet, toast } from './ui'
@@ -27,10 +28,55 @@ function Langs({ value, onChange, disabled }) {
   )
 }
 
+/** Ключ Gemini: з ним книги перекладаються без лімітів Google Translate */
+function GeminiKey({ gemini, onChange }) {
+  const [open, setOpen] = useState(false)
+  const [value, setValue] = useState('')
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState('')
+
+  async function save(e) {
+    e.preventDefault()
+    const k = value.replace(/\s+/g, '')
+    if (!k || busy) return
+    setBusy(true)
+    setError('')
+    try {
+      await checkGeminiKey(k)
+      setGeminiKey(k)
+      setValue('')
+      setOpen(false)
+      onChange(true)
+      toast('Gemini підключено')
+    } catch (x) { setError(x.message) }
+    setBusy(false)
+  }
+
+  if (gemini) {
+    return (
+      <div className="tr-key on">
+        <span><Icon name="check" size={18} /> Перекладає Gemini</span>
+        <button className="btn" onClick={() => { if (confirm('Прибрати ключ Gemini з цього пристрою?')) { setGeminiKey(''); onChange(false) } }}>Прибрати ключ</button>
+      </div>
+    )
+  }
+  if (!open) return <button className="btn wide" onClick={() => setOpen(true)}>Підключити Gemini, щоб не було лімітів</button>
+  return (
+    <form className="tr-key" onSubmit={save}>
+      <p className="small">1. <a href="https://aistudio.google.com/apikey" target="_blank" rel="noreferrer">Відкрий Google AI Studio</a>, увійди в Google і створи ключ (Create API key). Це безкоштовно.</p>
+      <p className="small">2. Скопіюй ключ і встав сюди. Він зберігається лише на цьому пристрої.</p>
+      <input className="input" type="password" autoComplete="off" aria-label="Ключ Gemini" placeholder="Ключ Gemini" value={value} onChange={(e) => setValue(e.target.value)} />
+      {error && <p className="tr-error">{error}</p>}
+      <button className="btn primary wide" type="submit" disabled={!value.trim() || busy}>{busy ? 'Перевіряю…' : 'Зберегти ключ'}</button>
+    </form>
+  )
+}
+
 /** Переклад однієї книги: запуск, прогрес, продовження, видалення */
 export function BookTranslate({ book }) {
   const job = useTranslateJob()
   const [langs, setLangs] = useLangs()
+  const [gemini, setGemini] = useState(() => !!geminiKey())
   const mine = job?.bookId === book.id ? job : null
   const running = isRunning(mine)
   const other = isRunning(job) && !mine
@@ -44,6 +90,7 @@ export function BookTranslate({ book }) {
   return (
     <div className="tr-book">
       <Langs value={running ? { from: langs.from, to } : langs} onChange={setLangs} disabled={running} />
+      <GeminiKey gemini={gemini} onChange={setGemini} />
       {(running || info) && (
         <>
           <div className="goal-bar"><div style={{ width: `${pct}%` }} /></div>
@@ -68,7 +115,7 @@ export function BookTranslate({ book }) {
         }}><Icon name="trash" /> Видалити цей переклад</button>
       )}
       <p className="muted small">
-        Можна читати далі, але не закривай застосунок. Якщо переклад перерветься, він продовжиться з того ж місця. Текст книги йде на сервери Google Translate.
+        Можна читати далі, але не закривай застосунок. Якщо переклад перерветься, він продовжиться з того ж місця. {gemini ? 'Текст книги йде в Google Gemini. На безкоштовному ключі Google може використовувати його для покращення своїх сервісів.' : 'Текст книги йде на сервери Google Translate.'}
         {book.format === 'pdf' && ' Переклад PDF буде звичайним текстом, без картинок і верстки сторінок.'}
       </p>
     </div>
